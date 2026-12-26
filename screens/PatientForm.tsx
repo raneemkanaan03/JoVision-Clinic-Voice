@@ -8,8 +8,14 @@ import {
   StyleSheet,
   ScrollView,
   Alert,
+  PermissionsAndroid,
+  Platform,
 } from 'react-native';
+
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import Sound from 'react-native-nitro-sound';
+
+const API_URL = 'http://10.0.2.2:5000';
 
 function PatientForm({navigation}: any) {
   const [name, setName] = useState('');
@@ -19,17 +25,172 @@ function PatientForm({navigation}: any) {
   const [prescription, setPrescription] = useState('');
   const [notes, setNotes] = useState('');
 
+  const [isRecording, setIsRecording] = useState(false);
+  const [isLoading, setIsLoading] = useState(false);
+
+  const requestMicrophonePermission = async () => {
+    if (Platform.OS !== 'android') {
+      return true;
+    }
+
+    const result = await PermissionsAndroid.request(
+      PermissionsAndroid.PERMISSIONS.RECORD_AUDIO,
+      {
+        title: 'Microphone Permission',
+        message: 'This app needs microphone access to record audio.',
+        buttonPositive: 'Allow',
+        buttonNegative: 'Cancel',
+      },
+    );
+
+    return result === PermissionsAndroid.RESULTS.GRANTED;
+  };
+
+  // Start recording
+  const startRecording = async () => {
+    try {
+      const permission = await requestMicrophonePermission();
+
+      if (!permission) {
+        Alert.alert(
+          'Permission denied',
+          'Microphone permission is required',
+        );
+        return;
+      }
+
+      console.log('Starting audio recording...');
+
+      await Sound.startRecorder();
+
+      setIsRecording(true);
+
+      console.log('Recording started successfully');
+
+    } catch (error: any) {
+      console.log('START RECORDING ERROR:', error);
+
+      Alert.alert(
+        'Recording Error',
+        error.message || 'Could not start recording',
+      );
+    }
+  };
+
+  // Stop recording and send audio to Flask
+  const stopRecording = async () => {
+    if (!isRecording) {
+      return;
+    }
+
+    try {
+      setIsLoading(true);
+
+      console.log('Stopping audio recording...');
+
+      const audioPath = await Sound.stopRecorder();
+
+      setIsRecording(false);
+
+      Sound.removeRecordBackListener();
+
+      console.log('Audio path:', audioPath);
+
+      if (
+        !audioPath ||
+        audioPath === 'recorder already stopped'
+      ) {
+        throw new Error('Recording file was not created');
+      }
+
+      const audioUri = audioPath.startsWith('file://')
+        ? audioPath
+        : `file://${audioPath}`;
+
+      const formData = new FormData();
+
+      formData.append('audio', {
+        uri: audioUri,
+        name: 'recording.m4a',
+        type: 'audio/mp4',
+      } as any);
+
+      console.log('Sending audio to Flask...');
+      console.log('API URL:', API_URL);
+
+      const response = await fetch(
+        `${API_URL}/transcribe`,
+        {
+          method: 'POST',
+          body: formData,
+        },
+      );
+
+      console.log('Server status:', response.status);
+
+      const result = await response.json();
+
+      console.log('Server response:', result);
+
+      if (!response.ok) {
+        throw new Error(
+          result.error || 'Transcription failed',
+        );
+      }
+
+      if (!result.text || !result.text.trim()) {
+        Alert.alert(
+          'No Speech Detected',
+          'No clear speech was detected. Please try again.',
+        );
+        return;
+      }
+
+      setComplaint(previous =>
+        previous.trim()
+          ? `${previous.trim()} ${result.text.trim()}`
+          : result.text.trim(),
+      );
+
+      Alert.alert(
+        'Success',
+        'Voice converted to text successfully',
+      );
+
+    } catch (error: any) {
+      console.log('AUDIO PROCESSING ERROR:', error);
+
+      Alert.alert(
+        'Error',
+        error.message || 'Could not process audio',
+      );
+
+    } finally {
+      setIsRecording(false);
+      setIsLoading(false);
+    }
+  };
+
+  // Save patient
   const savePatient = async () => {
     if (!name.trim() || !complaint.trim()) {
-      Alert.alert('Error', 'Patient name and complaint are required');
+      Alert.alert(
+        'Error',
+        'Patient name and complaint are required',
+      );
       return;
     }
 
     if (
       age.trim() !== '' &&
-      (!/^\d+$/.test(age) || Number(age) < 0 || Number(age) > 130)
+      (!/^\d+$/.test(age) ||
+        Number(age) < 0 ||
+        Number(age) > 130)
     ) {
-      Alert.alert('Error', 'Age must be between 0 and 130');
+      Alert.alert(
+        'Error',
+        'Age must be between 0 and 130',
+      );
       return;
     }
 
@@ -52,7 +213,10 @@ function PatientForm({navigation}: any) {
         JSON.stringify(patient),
       );
 
-      Alert.alert('Success', 'Patient saved successfully');
+      Alert.alert(
+        'Success',
+        'Patient saved successfully',
+      );
 
       setName('');
       setAge('');
@@ -62,16 +226,25 @@ function PatientForm({navigation}: any) {
       setNotes('');
 
       navigation.navigate('Records');
+
     } catch (error) {
-      Alert.alert('Error', 'Could not save patient');
+      Alert.alert(
+        'Error',
+        'Could not save patient',
+      );
     }
   };
 
   return (
     <ScrollView contentContainerStyle={styles.container}>
-      <Text style={styles.title}>Clinic Voice Form</Text>
+      <Text style={styles.title}>
+        Clinic Voice Form
+      </Text>
 
-      <Text style={styles.label}>Patient Name *</Text>
+      <Text style={styles.label}>
+        Patient Name *
+      </Text>
+
       <TextInput
         style={styles.input}
         placeholder="Enter patient name"
@@ -79,7 +252,10 @@ function PatientForm({navigation}: any) {
         onChangeText={setName}
       />
 
-      <Text style={styles.label}>Age</Text>
+      <Text style={styles.label}>
+        Age
+      </Text>
+
       <TextInput
         style={styles.input}
         placeholder="Enter age"
@@ -88,15 +264,57 @@ function PatientForm({navigation}: any) {
         onChangeText={setAge}
       />
 
-      <Text style={styles.label}>Chief Complaint *</Text>
+      <Text style={styles.label}>
+        Chief Complaint *
+      </Text>
+
       <TextInput
         style={styles.input}
         placeholder="Enter chief complaint"
         value={complaint}
         onChangeText={setComplaint}
+        multiline
       />
 
-      <Text style={styles.label}>Diagnosis</Text>
+      <View style={styles.recording}>
+        <Button
+          title={
+            isLoading
+              ? 'Processing Audio...'
+              : isRecording
+                ? 'Stop Recording'
+                : 'Start Recording'
+          }
+          onPress={
+            isRecording
+              ? stopRecording
+              : startRecording
+          }
+          disabled={isLoading}
+          color={
+            isRecording
+              ? '#E53935'
+              : '#2196F3'
+          }
+        />
+
+        {isLoading && (
+          <Text style={styles.status}>
+            Converting audio to text...
+          </Text>
+        )}
+
+        {isRecording && (
+          <Text style={styles.recordingStatus}>
+            Recording... Speak clearly in Arabic.
+          </Text>
+        )}
+      </View>
+
+      <Text style={styles.label}>
+        Diagnosis
+      </Text>
+
       <TextInput
         style={styles.input}
         placeholder="Enter diagnosis"
@@ -104,7 +322,10 @@ function PatientForm({navigation}: any) {
         onChangeText={setDiagnosis}
       />
 
-      <Text style={styles.label}>Prescription</Text>
+      <Text style={styles.label}>
+        Prescription
+      </Text>
+
       <TextInput
         style={styles.input}
         placeholder="Enter prescription"
@@ -112,7 +333,10 @@ function PatientForm({navigation}: any) {
         onChangeText={setPrescription}
       />
 
-      <Text style={styles.label}>Notes</Text>
+      <Text style={styles.label}>
+        Notes
+      </Text>
+
       <TextInput
         style={[styles.input, styles.notes]}
         placeholder="Enter notes"
@@ -121,8 +345,13 @@ function PatientForm({navigation}: any) {
         multiline
       />
 
-      <Button title="Submit" onPress={savePatient} />
+      <Button
+        title="Submit"
+        onPress={savePatient}
+      />
+
       <View style={styles.space} />
+
       <Button
         title="View Records"
         onPress={() => navigation.navigate('Records')}
@@ -136,6 +365,7 @@ const styles = StyleSheet.create({
     padding: 20,
     backgroundColor: '#F4F7FA',
   },
+
   title: {
     fontSize: 25,
     fontWeight: 'bold',
@@ -143,12 +373,14 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     marginBottom: 20,
   },
+
   label: {
     fontSize: 16,
     fontWeight: 'bold',
     marginBottom: 7,
     color: '#174568',
   },
+
   input: {
     backgroundColor: 'white',
     borderWidth: 1,
@@ -158,10 +390,28 @@ const styles = StyleSheet.create({
     marginBottom: 15,
     fontSize: 15,
   },
+
   notes: {
     height: 100,
     textAlignVertical: 'top',
   },
+
+  recording: {
+    marginBottom: 20,
+  },
+
+  status: {
+    textAlign: 'center',
+    color: '#174568',
+    marginTop: 10,
+  },
+
+  recordingStatus: {
+    textAlign: 'center',
+    color: '#E53935',
+    marginTop: 10,
+  },
+
   space: {
     height: 12,
   },
